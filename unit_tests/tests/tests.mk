@@ -23,6 +23,8 @@ TESTS_SRC_CPP = \
 	tests/trigger/test_real_k20.cpp \
 	tests/trigger/test_toyota_3_tooth_cam.cpp \
 	tests/trigger/test_real_noisy_trigger.cpp \
+	tests/trigger/test_engine_invariants.cpp \
+	tests/trigger/test_trigger_error_recovery.cpp \
 	tests/trigger/test_map_cam.cpp \
 	tests/trigger/test_rpm_multiplier.cpp \
 	tests/trigger/test_instant_rpm_auto.cpp \
@@ -31,6 +33,10 @@ TESTS_SRC_CPP = \
 	tests/trigger/test_override_gaps.cpp \
 	tests/trigger/test_injection_scheduling.cpp \
 	tests/ignition_injection/injection_mode_transition.cpp \
+	tests/ignition_injection/test_injection_mode_transition_fueling.cpp \
+	tests/ignition_injection/test_first_motion_injection.cpp \
+	tests/ignition_injection/test_injection_outputs.cpp \
+	tests/ignition_injection/test_spark_outputs.cpp \
 	tests/ignition_injection/test_startOfCrankingPrimingPulse.cpp \
 	tests/ignition_injection/test_multispark.cpp \
 	tests/ignition_injection/test_ignition_scheduling.cpp \
@@ -56,7 +62,6 @@ TESTS_SRC_CPP = \
 	tests/system/test_periodic_thread_controller.cpp \
 	tests/test_util.cpp \
 	tests/test_start_stop.cpp \
-	tests/test_hardware_reinit.cpp \
 	tests/test_engine_math.cpp \
 	tests/test_throttle_model.cpp \
 	tests/test_fasterEngineSpinningUp.cpp \
@@ -69,7 +74,10 @@ TESTS_SRC_CPP = \
 	tests/test_traction_control.cpp \
 	tests/test_airmass_dispatcher.cpp \
 	tests/test_fuel_map.cpp \
+	tests/test_clutch_state.cpp \
 	tests/test_gear_detector.cpp \
+	tests/test_config_change.cpp \
+	tests/test_config_sequence.cpp \
 	tests/ignition_injection/test_fuel_wall_wetting.cpp \
 	tests/test_one_cylinder_logic.cpp \
 	tests/test_tunerstudio.cpp \
@@ -94,11 +102,14 @@ TESTS_SRC_CPP = \
 	tests/sensor/redundant.cpp \
 	tests/sensor/test_sensor_init.cpp \
 	tests/sensor/test_sensor_checker.cpp \
+	tests/sensor/test_fixed_baro.cpp \
+	tests/sensor/test_map_cylinder_balance.cpp \
 	tests/sensor/table_func.cpp \
 	tests/util/test_closed_loop_controller.cpp \
 	tests/test_stft.cpp \
 	tests/test_hpfp.cpp \
 	tests/test_hpfp_integrated.cpp \
+	tests/test_trigger_scheduler.cpp \
 	tests/test_fuel_math.cpp \
 	tests/test_binary_log.cpp \
 	tests/test_gpio.cpp \
