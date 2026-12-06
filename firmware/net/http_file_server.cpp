@@ -266,7 +266,7 @@ static const char* iniLinkHtml() {
 		return "";
 	}
 
-	return "<a class='btn' href='" INI_DOWNLOAD_PATH "' style='background:#3f3f46'>"
+	return "<a class='btn' href='" INI_DOWNLOAD_PATH "' download style='background:#3f3f46'>"
 		   "\xf0\x9f\x93\x84 Download TunerStudio INI</a>";
 }
 
@@ -753,7 +753,7 @@ function togAll() {
 					rowBuf,
 					sizeof(rowBuf),
 					"<tr><td><input type='checkbox' class='sel' value='%s'></td>"
-					"<td><a href='%s'>\xf0\x9f\x93\x84 %s</a></td>"
+					"<td><a href='%s' download>\xf0\x9f\x93\x84 %s</a></td>"
 					"<td class='size'>%s</td></tr>",
 					fno.fname,
 					fno.fname,
@@ -951,7 +951,7 @@ static THD_FUNCTION(httpServerThread, arg) {
 	address.sin_family = AF_INET;
 	address.sin_port = _htons(80);
 	address.sin_addr.s_addr = 0;
-	httpServer.startListening(address, 1);
+	httpServer.startListening(address, 1, ServerSocket::AcceptPolicy::QueuePending);
 
 	efiPrintf("HTTP: server listening on port 80");
 
