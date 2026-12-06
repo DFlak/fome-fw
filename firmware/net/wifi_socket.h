@@ -13,12 +13,22 @@ struct sockaddr_in;
 
 class ServerSocket {
 public:
+	enum class AcceptPolicy : uint8_t {
+		// A new connection closes and replaces any existing one (for single-client persistent
+		// streams like TunerStudio where a reconnecting peer means the old link vanished).
+		ReplaceExisting,
+		// Queue additional connections while a client is being served, promoting the next one
+		// when waitForConnection() is called again (for multi-request HTTP clients).
+		QueuePending,
+	};
+
 	ServerSocket();
 
 	// User functions: listen, recv, send, close
 	// These may be called from any thread. The WiFi driver is not thread safe, so anything here that
 	// needs the driver is handed off to the WiFi thread rather than done on the caller's thread.
-	void startListening(const sockaddr_in& addr, int backlog = 1);
+	void
+	startListening(const sockaddr_in& addr, int backlog = 1, AcceptPolicy acceptPolicy = AcceptPolicy::ReplaceExisting);
 	size_t recvTimeout(uint8_t* buffer, size_t size, int timeout);
 	void send(const void* buffer, size_t size);
 	bool closeSocket();
@@ -26,6 +36,7 @@ public:
 	// Calls up from the driver to notify of a change (WiFi thread only)
 	void onAccept(int connectedSocket);
 	void onClose();
+	void onPendingClose(int sock);
 	void onLinkDown();
 	static void onLinkDownAll();
 	void onRecv(uint8_t* buffer, size_t recvSize, size_t remaining);
@@ -43,15 +54,27 @@ public:
 
 	static ServerSocket* findListener(int sock);
 	static ServerSocket* findConnected(int sock);
+	static ServerSocket* findPending(int sock);
 
 private:
+	// 1 active + 2 queued = max 3 sockets, leaving >= 4 of TCP_SOCK_MAX (7) for the two
+	// listeners plus TunerStudio's active connection and reconnect overlap.
+	static constexpr size_t MAX_PENDING_SOCKETS = 2;
+
 	// WiFi thread only: these call in to the driver
 	bool trySendImpl();
 	void handleRequestsImpl();
 	void closeSocketImpl();
+	int dequeuePendingSocketI();
+	void dropAllPendingSockets();
 
 	int m_listenerSocket = -1;
 	int m_connectedSocket = -1;
+
+	AcceptPolicy m_acceptPolicy = AcceptPolicy::ReplaceExisting;
+	bool m_acceptingNext = true;
+	int m_pendingSockets[MAX_PENDING_SOCKETS] = {-1, -1};
+	size_t m_pendingCount = 0;
 
 	// Requests from other threads for the WiFi thread to service
 	bool m_listenRequest = false;
@@ -59,6 +82,8 @@ private:
 	uint32_t m_listenAddress = 0;
 	int m_backlog = 1;
 	volatile bool m_closeRequest = false;
+	volatile bool m_promoteRequest = false;
+	volatile bool m_dropPendingRequest = false;
 
 	// TX buffer in NO_CACHE memory (as ServerSocket instances are marked NO_CACHE)
 	// so DMA can always safely read from it without cache or bus fault issues.

@@ -20,17 +20,77 @@ ServerSocket::ServerSocket() {
 	iqObjectInit(&m_recvQueue, m_recvQueueBuffer, sizeof(m_recvQueueBuffer), nullptr, nullptr);
 }
 
-void ServerSocket::startListening(const sockaddr_in& addr, int backlog) {
+void ServerSocket::startListening(const sockaddr_in& addr, int backlog, AcceptPolicy acceptPolicy) {
 	// Only the WiFi thread may call in to the driver, so stash the address and let it do the bind
 	m_listenPort = addr.sin_port;
 	m_listenAddress = addr.sin_addr.s_addr;
 	m_backlog = backlog;
+	m_acceptPolicy = acceptPolicy;
 	m_listenRequest = true;
 
 	isrSemaphore.signal();
 }
 
+int ServerSocket::dequeuePendingSocketI() {
+	if (m_pendingCount == 0) {
+		return -1;
+	}
+	int sock = m_pendingSockets[0];
+	for (size_t i = 1; i < m_pendingCount; i++) {
+		m_pendingSockets[i - 1] = m_pendingSockets[i];
+	}
+	m_pendingCount--;
+	m_pendingSockets[m_pendingCount] = -1;
+	return sock;
+}
+
+void ServerSocket::dropAllPendingSockets() {
+	int toClose[MAX_PENDING_SOCKETS];
+	size_t count = 0;
+	{
+		chibios_rt::CriticalSectionLocker csl;
+		count = m_pendingCount;
+		for (size_t i = 0; i < count; i++) {
+			toClose[i] = m_pendingSockets[i];
+			m_pendingSockets[i] = -1;
+		}
+		m_pendingCount = 0;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (toClose[i] != -1) {
+			close(toClose[i]);
+		}
+	}
+}
+
 void ServerSocket::onAccept(int connectedSocket) {
+	if (m_acceptPolicy == AcceptPolicy::QueuePending) {
+		bool acceptNow = false;
+		bool queued = false;
+		{
+			chibios_rt::CriticalSectionLocker csl;
+			if (!m_dropPendingRequest) {
+				if (m_acceptingNext && m_connectedSocket == -1) {
+					m_acceptingNext = false;
+					acceptNow = true;
+				} else if (m_pendingCount < MAX_PENDING_SOCKETS) {
+					// Hold queued sockets without calling recv() yet: the ATWINC1500 buffers the
+					// peer's HTTP request in its own TCP RX window until we promote this socket.
+					m_pendingSockets[m_pendingCount++] = connectedSocket;
+					queued = true;
+				}
+			}
+		}
+
+		if (!acceptNow) {
+			if (!queued) {
+				close(connectedSocket);
+			}
+			return;
+		}
+	}
+
 	// A new connection replaces any existing one: the old peer may have vanished without closing
 	// (laptop went to sleep, etc), and if we just forgot about its socket it would never be closed.
 	closeSocketImpl();
@@ -81,10 +141,33 @@ void ServerSocket::onClose() {
 	closeSocketImpl();
 }
 
+void ServerSocket::onPendingClose(int sock) {
+	bool found = false;
+	{
+		chibios_rt::CriticalSectionLocker csl;
+		for (size_t i = 0; i < m_pendingCount; i++) {
+			if (m_pendingSockets[i] == sock) {
+				for (size_t j = i + 1; j < m_pendingCount; j++) {
+					m_pendingSockets[j - 1] = m_pendingSockets[j];
+				}
+				m_pendingCount--;
+				m_pendingSockets[m_pendingCount] = -1;
+				found = true;
+				break;
+			}
+		}
+	}
+
+	if (found) {
+		close(sock);
+	}
+}
+
 void ServerSocket::onLinkDown() {
 	// The client dropped off the network, so nothing using the old link is coming back: drop the
 	// connection, and rebuild the listener so the client can connect again when it returns.
 	// Called from inside the driver's event handler, so only request it here.
+	m_dropPendingRequest = true;
 	m_closeRequest = true;
 
 	if (m_listenerSocket != -1) {
@@ -111,11 +194,40 @@ void ServerSocket::onLinkDown() {
 }
 
 void ServerSocket::handleRequestsImpl() {
+	if (m_dropPendingRequest) {
+		dropAllPendingSockets();
+		m_dropPendingRequest = false;
+	}
+
 	if (m_closeRequest) {
 		closeSocketImpl();
 
 		// Clear only once the close is done, closeSocket() is waiting on this
 		m_closeRequest = false;
+	}
+
+	if (m_promoteRequest) {
+		int nextSock = -1;
+		{
+			chibios_rt::CriticalSectionLocker csl;
+			m_promoteRequest = false;
+			if (m_connectedSocket == -1) {
+				nextSock = dequeuePendingSocketI();
+				if (nextSock != -1) {
+					iqResetI(&m_recvQueue);
+					m_sendRequest = false;
+					m_sendDoneSemaphore.resetI(true);
+				} else {
+					m_acceptingNext = true;
+				}
+			}
+		}
+
+		if (nextSock != -1) {
+			m_connectedSocket = nextSock;
+			recv(m_connectedSocket, &m_recvBuf, 1, 0);
+			m_acceptSemaphore.signal();
+		}
 	}
 
 	if (m_listenRequest) {
@@ -166,6 +278,27 @@ bool ServerSocket::hasConnectedSocket() const {
 }
 
 bool ServerSocket::waitForConnection(int timeoutMs) {
+	if (m_acceptPolicy == AcceptPolicy::QueuePending) {
+		bool needPromote = false;
+		{
+			chibios_rt::CriticalSectionLocker csl;
+			if (m_connectedSocket != -1) {
+				m_acceptSemaphore.resetI(true);
+				return true;
+			}
+			if (m_pendingCount > 0) {
+				m_promoteRequest = true;
+				needPromote = true;
+			} else {
+				m_acceptingNext = true;
+			}
+		}
+		if (needPromote) {
+			isrSemaphore.signal();
+		}
+		return m_acceptSemaphore.wait(TIME_MS2I(timeoutMs)) == MSG_OK && hasConnectedSocket();
+	}
+
 	// Fast-path: already connected before going to sleep
 	if (m_connectedSocket != -1) {
 		return true;
@@ -265,6 +398,22 @@ size_t ServerSocket::recvTimeout(uint8_t* buffer, size_t size, int timeout) {
 	}
 
 	return current;
+}
+
+/*static*/ ServerSocket* ServerSocket::findPending(int sock) {
+	auto current = s_serverList;
+
+	while (current) {
+		for (size_t i = 0; i < current->m_pendingCount; i++) {
+			if (current->m_pendingSockets[i] == sock) {
+				return current;
+			}
+		}
+
+		current = current->m_nextServer;
+	}
+
+	return nullptr;
 }
 
 bool ServerSocket::trySendImpl() {
@@ -449,6 +598,8 @@ static void socketCallback(SOCKET sock, uint8_t u8Msg, void* pvMsg) {
 			} else {
 				if (auto server = ServerSocket::findConnected(sock)) {
 					server->onClose();
+				} else if (auto pendingOwner = ServerSocket::findPending(sock)) {
+					pendingOwner->onPendingClose(sock);
 				}
 			}
 		} break;
@@ -458,6 +609,8 @@ static void socketCallback(SOCKET sock, uint8_t u8Msg, void* pvMsg) {
 				efiPrintf("WiFi: Send failed with %d on sock %d", (int)*sentBytes, (int)sock);
 				if (auto server = ServerSocket::findConnected(sock)) {
 					server->onClose();
+				} else if (auto pendingOwner = ServerSocket::findPending(sock)) {
+					pendingOwner->onPendingClose(sock);
 				}
 			}
 		} break;
